@@ -1,17 +1,14 @@
---------------------------------------------------------------------------------
--- File        : alu_tb.vhd
--- Description : Self-checking testbench for the 8-bit ALU.
+-- alu_tb.vhd
+-- Self-checking testbench for the ALU.
 --
---   Strategy:
---     * For every opcode, drive (A, B, Opcode) and wait a delay so the
---       combinational logic settles.
---     * Compare Result/Z/C/O against the expected values via a helper
---       procedure that writes a PASS / FAIL line to the simulation console.
---     * Maintain pass/fail counters and print a summary at the end.
+-- run_test drives the inputs, waits for the combinational logic to
+-- settle, then compares the result and the three flags against the
+-- expected values. Each case prints a single PASS or FAIL line. At
+-- the end we print a summary and assert that nothing failed, so the
+-- simulator exits non-zero if anything is broken.
 --
---   The cases below cover all 8 instructions and every flag condition
---   (zero, carry, borrow, signed overflow on add/sub/inc/dec).
---------------------------------------------------------------------------------
+-- 24 cases below. Every opcode has at least two scenarios, and every
+-- flag has at least one positive and one negative case.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -24,7 +21,7 @@ end entity alu_tb;
 
 architecture sim of alu_tb is
 
-    -- DUT ports
+    -- Signals connected to the DUT.
     signal A_tb      : std_logic_vector(7 downto 0) := (others => '0');
     signal B_tb      : std_logic_vector(7 downto 0) := (others => '0');
     signal Op_tb     : std_logic_vector(3 downto 0) := (others => '0');
@@ -33,7 +30,7 @@ architecture sim of alu_tb is
     signal C_tb      : std_logic;
     signal O_tb      : std_logic;
 
-    -- Mnemonic for human-readable logs
+    -- Pretty-print the opcode so the log shows "ADD" instead of "0000".
     function opname(op : std_logic_vector(3 downto 0)) return string is
     begin
         case op is
@@ -51,9 +48,7 @@ architecture sim of alu_tb is
 
 begin
 
-    ----------------------------------------------------------------------------
-    -- DUT instance
-    ----------------------------------------------------------------------------
+    -- Hook the ALU up to the testbench signals.
     dut : entity work.alu
         port map (
             A      => A_tb,
@@ -65,17 +60,14 @@ begin
             O      => O_tb
         );
 
-    ----------------------------------------------------------------------------
-    -- Stimulus + checker
-    ----------------------------------------------------------------------------
+    -- Stimulus and checking happen in the same process so that the
+    -- pass/fail counters and the run_test helper share state.
     stim : process
         variable pass_cnt : integer := 0;
         variable fail_cnt : integer := 0;
         variable l        : line;
 
-        --------------------------------------------------------------
-        -- run_test : apply inputs and check outputs
-        --------------------------------------------------------------
+        -- Apply one set of inputs, wait, then check the outputs.
         procedure run_test (
             constant a_val : in std_logic_vector(7 downto 0);
             constant b_val : in std_logic_vector(7 downto 0);
@@ -90,13 +82,14 @@ begin
             A_tb  <= a_val;
             B_tb  <= b_val;
             Op_tb <= op;
-            wait for 10 ns;
+            wait for 10 ns;          -- let the combinational logic settle
 
             ok := (R_tb = expR) and (Z_tb = expZ)
                                 and (C_tb = expC)
                                 and (O_tb = expO);
 
-            -- Write a single status line for the test case.
+            -- Build the log line piece by piece. textio doesn't have
+            -- printf, so we just stack writes.
             write(l, string'("["));
             write(l, opname(op));
             write(l, string'("]  A="));
@@ -134,85 +127,65 @@ begin
     begin
         report "==== ALU testbench starting ====" severity note;
 
-        ------------------------------------------------------------------
-        -- ADD  (opcode 0000)
-        ------------------------------------------------------------------
-        -- Spec example: 15 + 10 = 25
+        -- ADD (opcode 0000) ---------------------------------------------------
+        -- 15 + 10 = 25 (the spec example)
         run_test(x"0F", x"0A", "0000", x"19", '0', '0', '0');
-        -- Carry case  : 200 + 100 = 300 -> 0x2C, C=1
+        -- 200 + 100 = 300; low byte 0x2C, unsigned carry out
         run_test(x"C8", x"64", "0000", x"2C", '0', '1', '0');
-        -- Signed overflow: 80 + 80 = 160 -> 0xA0  (+,+ -> -)
+        -- 80 + 80 = 160; both operands positive, result reads negative
         run_test(x"50", x"50", "0000", x"A0", '0', '0', '1');
-        -- Zero case   : 0 + 0 = 0, Z=1
+        -- 0 + 0; zero flag should fire
         run_test(x"00", x"00", "0000", x"00", '1', '0', '0');
-        -- Carry + zero: 0xFF + 0x01 = 0x00, C=1, Z=1
+        -- 0xFF + 0x01 wraps to zero with carry; both Z and C high
         run_test(x"FF", x"01", "0000", x"00", '1', '1', '0');
 
-        ------------------------------------------------------------------
-        -- SUB  (opcode 0001)
-        ------------------------------------------------------------------
-        -- Spec example: 10 - 10 = 0, Z=1
+        -- SUB (opcode 0001) ---------------------------------------------------
+        -- 10 - 10 = 0 (the spec example)
         run_test(x"0A", x"0A", "0001", x"00", '1', '0', '0');
-        -- Borrow case : 5 - 10 = -5 -> 0xFB, C=1
+        -- 5 - 10 = -5 (0xFB), borrow set
         run_test(x"05", x"0A", "0001", x"FB", '0', '1', '0');
-        -- Signed overflow: 0x80 - 0x01 = 0x7F  (-,+ -> +)
+        -- 0x80 - 0x01; negative minus positive that reads positive
         run_test(x"80", x"01", "0001", x"7F", '0', '0', '1');
-        -- Signed overflow + borrow: 0x7F - 0xFF
-        --   = +127 - (-1) = +128 -> wraps to 0x80 (-128); needs borrow
+        -- 0x7F - 0xFF; +127 - (-1) = +128 which does not fit.
+        -- Hits borrow and overflow at the same time.
         run_test(x"7F", x"FF", "0001", x"80", '0', '1', '1');
 
-        ------------------------------------------------------------------
-        -- AND  (opcode 0010)
-        ------------------------------------------------------------------
-        -- Spec example: 10101010 AND 11110000 = 10100000
+        -- AND (opcode 0010) ---------------------------------------------------
+        -- 10101010 AND 11110000 = 10100000 (the spec example)
         run_test(x"AA", x"F0", "0010", x"A0", '0', '0', '0');
-        -- Zero result
         run_test(x"FF", x"00", "0010", x"00", '1', '0', '0');
 
-        ------------------------------------------------------------------
-        -- OR   (opcode 0011)
-        ------------------------------------------------------------------
+        -- OR (opcode 0011) ----------------------------------------------------
         run_test(x"AA", x"0F", "0011", x"AF", '0', '0', '0');
         run_test(x"00", x"00", "0011", x"00", '1', '0', '0');
 
-        ------------------------------------------------------------------
-        -- XOR  (opcode 0100)
-        ------------------------------------------------------------------
+        -- XOR (opcode 0100) ---------------------------------------------------
         run_test(x"FF", x"0F", "0100", x"F0", '0', '0', '0');
-        -- x XOR x = 0
+        -- x XOR x is always zero
         run_test(x"AA", x"AA", "0100", x"00", '1', '0', '0');
 
-        ------------------------------------------------------------------
-        -- NOT  (opcode 0101)  -- B is ignored
-        ------------------------------------------------------------------
+        -- NOT (opcode 0101) ---------------------------------------------------
+        -- B is set to something non-zero on purpose, to confirm it is ignored.
         run_test(x"AA", x"00", "0101", x"55", '0', '0', '0');
         run_test(x"FF", x"5A", "0101", x"00", '1', '0', '0');
 
-        ------------------------------------------------------------------
-        -- INC  (opcode 0110)
-        ------------------------------------------------------------------
-        -- Plain increment
+        -- INC (opcode 0110) ---------------------------------------------------
         run_test(x"0F", x"00", "0110", x"10", '0', '0', '0');
-        -- Carry + zero : 0xFF + 1 = 0x00, C=1, Z=1
+        -- 0xFF + 1 wraps to 0: carry and zero at once
         run_test(x"FF", x"00", "0110", x"00", '1', '1', '0');
-        -- Signed overflow: 0x7F + 1 = 0x80
+        -- 0x7F + 1 crosses the signed boundary
         run_test(x"7F", x"00", "0110", x"80", '0', '0', '1');
 
-        ------------------------------------------------------------------
-        -- DEC  (opcode 0111)
-        ------------------------------------------------------------------
-        -- Plain decrement
+        -- DEC (opcode 0111) ---------------------------------------------------
         run_test(x"10", x"00", "0111", x"0F", '0', '0', '0');
-        -- Borrow : 0x00 - 1 = 0xFF, C=1
+        -- 0x00 - 1 needs a borrow
         run_test(x"00", x"00", "0111", x"FF", '0', '1', '0');
-        -- Signed overflow: 0x80 - 1 = 0x7F
+        -- 0x80 - 1 crosses the signed boundary the other way
         run_test(x"80", x"00", "0111", x"7F", '0', '0', '1');
-        -- Zero result : 0x01 - 1 = 0x00, Z=1
+        -- 0x01 - 1 lands on zero
         run_test(x"01", x"00", "0111", x"00", '1', '0', '0');
 
-        ------------------------------------------------------------------
-        -- Summary
-        ------------------------------------------------------------------
+        -- Summary -------------------------------------------------------------
         write(l, string'("==== Summary : "));
         write(l, pass_cnt);
         write(l, string'(" passed, "));
@@ -225,7 +198,7 @@ begin
             severity failure;
 
         report "==== ALU testbench finished ====" severity note;
-        wait;  -- stop the simulation
+        wait;
     end process stim;
 
 end architecture sim;
